@@ -1,0 +1,171 @@
+name: Deploy to GCP Cloud Run
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+env:
+  PROJECT_ID: nutrax-492909
+  REGION: us-central1
+  BACKEND_SERVICE: nutrax-backend
+  FRONTEND_SERVICE: nutrax-frontend
+  REGISTRY: gcr.io
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      backend-image: ${{ steps.image.outputs.backend }}
+      frontend-image: ${{ steps.image.outputs.frontend }}
+    steps:
+      - id: image
+        run: |
+          echo "backend=${{ env.REGISTRY }}/${{ env.PROJECT_ID }}/nutrax-backend:${{ github.sha }}" >> $GITHUB_OUTPUT
+          echo "frontend=${{ env.REGISTRY }}/${{ env.PROJECT_ID }}/nutrax-frontend:${{ github.sha }}" >> $GITHUB_OUTPUT
+
+  build-backend:
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Setup Cloud SDK
+        uses: google-github-actions/setup-gcloud@v1
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          service_account_key: ${{ secrets.GCP_SA_KEY }}
+          export_default_credentials: true
+          version: 'latest'
+
+      - name: Configure Docker for GCR
+        run: |
+          gcloud auth configure-docker
+
+      - name: Build Backend Docker image
+        run: |
+          docker build \
+            -t ${{ needs.setup.outputs.backend-image }} \
+            -t ${{ env.REGISTRY }}/${{ env.PROJECT_ID }}/nutrax-backend:latest \
+            -f backend/Dockerfile \
+            ./backend
+
+      - name: Push Backend image to GCR
+        run: |
+          docker push ${{ needs.setup.outputs.backend-image }}
+          docker push ${{ env.REGISTRY }}/${{ env.PROJECT_ID }}/nutrax-backend:latest
+
+  build-frontend:
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Setup Cloud SDK
+        uses: google-github-actions/setup-gcloud@v1
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          service_account_key: ${{ secrets.GCP_SA_KEY }}
+          export_default_credentials: true
+          version: 'latest'
+
+      - name: Configure Docker for GCR
+        run: |
+          gcloud auth configure-docker
+
+      - name: Build Frontend Docker image
+        run: |
+          docker build \
+            -t ${{ needs.setup.outputs.frontend-image }} \
+            -t ${{ env.REGISTRY }}/${{ env.PROJECT_ID }}/nutrax-frontend:latest \
+            -f frontend/Dockerfile \
+            ./frontend
+
+      - name: Push Frontend image to GCR
+        run: |
+          docker push ${{ needs.setup.outputs.frontend-image }}
+          docker push ${{ env.REGISTRY }}/${{ env.PROJECT_ID }}/nutrax-frontend:latest
+
+  deploy-backend:
+    needs: [setup, build-backend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Setup Cloud SDK
+        uses: google-github-actions/setup-gcloud@v1
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          service_account_key: ${{ secrets.GCP_SA_KEY }}
+          export_default_credentials: true
+          version: 'latest'
+
+      - name: Deploy Backend to Cloud Run
+        run: |
+          gcloud run deploy ${{ env.BACKEND_SERVICE }} \
+            --image ${{ needs.setup.outputs.backend-image }} \
+            --region ${{ env.REGION }} \
+            --platform managed \
+            --allow-unauthenticated \
+            --set-env-vars NODE_ENV=production,JWT_SECRET=${{ secrets.JWT_SECRET }} \
+            --memory 512Mi \
+            --cpu 1 \
+            --timeout 3600 \
+            --max-instances 10
+
+      - name: Get Backend URL
+        run: |
+          BACKEND_URL=$(gcloud run services describe ${{ env.BACKEND_SERVICE }} --region ${{ env.REGION }} --format 'value(status.url)')
+          echo "BACKEND_URL=$BACKEND_URL" >> $GITHUB_ENV
+          echo "Backend deployed at: $BACKEND_URL"
+
+  deploy-frontend:
+    needs: [setup, build-frontend, deploy-backend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Setup Cloud SDK
+        uses: google-github-actions/setup-gcloud@v1
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          service_account_key: ${{ secrets.GCP_SA_KEY }}
+          export_default_credentials: true
+          version: 'latest'
+
+      - name: Get Backend URL
+        run: |
+          BACKEND_URL=$(gcloud run services describe ${{ env.BACKEND_SERVICE }} --region ${{ env.REGION }} --format 'value(status.url)')
+          echo "BACKEND_URL=$BACKEND_URL" >> $GITHUB_ENV
+
+      - name: Deploy Frontend to Cloud Run
+        run: |
+          gcloud run deploy ${{ env.FRONTEND_SERVICE }} \
+            --image ${{ needs.setup.outputs.frontend-image }} \
+            --region ${{ env.REGION }} \
+            --platform managed \
+            --allow-unauthenticated \
+            --set-env-vars NEXT_PUBLIC_API_URL=${{ env.BACKEND_URL }}/api \
+            --memory 512Mi \
+            --cpu 1 \
+            --timeout 3600 \
+            --max-instances 5
+
+      - name: Get Frontend URL
+        run: |
+          FRONTEND_URL=$(gcloud run services describe ${{ env.FRONTEND_SERVICE }} --region ${{ env.REGION }} --format 'value(status.url)')
+          echo "Frontend deployed at: $FRONTEND_URL"
+
+  notify:
+    needs: [deploy-backend, deploy-frontend]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Deploy Status
+        run: |
+          echo "✅ Deployment Status:"
+          echo "Backend Service: ${{ env.BACKEND_SERVICE }}"
+          echo "Frontend Service: ${{ env.FRONTEND_SERVICE }}"
+          echo "Region: ${{ env.REGION }}"

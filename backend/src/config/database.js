@@ -131,20 +131,37 @@ async function initDbAsync() {
 }
 
 /**
- * Save database to disk
+ * Save database to disk (debounced)
  */
+let saveTimeout = null;
 function saveDb() {
-  if (db) {
-    const data = db.export();
-    const buffer = Buffer.from(data);
-    fs.writeFileSync(DB_PATH, buffer);
-  }
+  // Debounce saves - only write after 2 seconds of inactivity
+  if (saveTimeout) clearTimeout(saveTimeout);
+  saveTimeout = setTimeout(() => {
+    if (db) {
+      try {
+        const data = db.export();
+        const buffer = Buffer.from(data);
+        fs.writeFileSync(DB_PATH, buffer);
+      } catch (e) {
+        console.error('Failed to save database:', e.message);
+      }
+    }
+  }, 2000);
 }
 
-// Auto-save every 30 seconds
+// Also auto-save every 60 seconds as backup
 setInterval(() => {
-  if (db) saveDb();
-}, 30000);
+  if (db) {
+    try {
+      const data = db.export();
+      const buffer = Buffer.from(data);
+      fs.writeFileSync(DB_PATH, buffer);
+    } catch (e) {
+      console.error('Auto-save failed:', e.message);
+    }
+  }
+}, 60000);
 
 /**
  * Get database instance (singleton).
@@ -168,7 +185,7 @@ function getDb() {
             if (stmt.step()) {
               const row = stmt.getAsObject();
               stmt.free();
-              saveDb();
+              // Don't save on read operations
               return row;
             }
             stmt.free();
@@ -187,6 +204,7 @@ function getDb() {
               results.push(stmt.getAsObject());
             }
             stmt.free();
+            // Don't save on read operations
             return results;
           } catch (e) {
             console.error('DB all error:', e.message, sql);
@@ -196,19 +214,28 @@ function getDb() {
         run(...params) {
           try {
             db.run(sql, params);
+            // Only save on write operations
             saveDb();
             const lastId = db.exec("SELECT last_insert_rowid() as id")[0]?.values[0]?.[0] || 0;
             return { lastInsertRowid: lastId, changes: db.getRowsModified() };
           } catch (e) {
             console.error('DB run error:', e.message, sql);
-            return { lastInsertRowid: 0, changes: 0 };
+            throw e; // Throw error so controller can handle it
           }
         }
       };
     },
     exec(sql) {
-      db.run(sql);
-      saveDb();
+      try {
+        db.run(sql);
+        // Only save if it's a write operation
+        if (sql.toUpperCase().match(/^(INSERT|UPDATE|DELETE|CREATE)/)) {
+          saveDb();
+        }
+      } catch (e) {
+        console.error('DB exec error:', e.message, sql);
+        throw e;
+      }
     }
   };
 }

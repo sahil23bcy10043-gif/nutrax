@@ -1,0 +1,89 @@
+# Google Cloud Build configuration for deploying NutraX app
+# This file orchestrates the build and deployment of both frontend and backend
+
+steps:
+  # Step 1: Build Backend Docker image
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-backend'
+    args:
+      - 'build'
+      - '-t'
+      - 'gcr.io/$PROJECT_ID/nutrax-backend:latest'
+      - '-t'
+      - 'gcr.io/$PROJECT_ID/nutrax-backend:$SHORT_SHA'
+      - '-f'
+      - 'backend/Dockerfile'
+      - './backend'
+
+  # Step 2: Build Frontend Docker image
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-frontend'
+    args:
+      - 'build'
+      - '-t'
+      - 'gcr.io/$PROJECT_ID/nutrax-frontend:latest'
+      - '-t'
+      - 'gcr.io/$PROJECT_ID/nutrax-frontend:$SHORT_SHA'
+      - '-f'
+      - 'frontend/Dockerfile'
+      - './frontend'
+
+  # Step 3: Push Backend image to Container Registry
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'push-backend'
+    args:
+      - 'push'
+      - 'gcr.io/$PROJECT_ID/nutrax-backend:latest'
+    waitFor: ['build-backend']
+
+  # Step 4: Push Frontend image to Container Registry
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'push-frontend'
+    args:
+      - 'push'
+      - 'gcr.io/$PROJECT_ID/nutrax-frontend:latest'
+    waitFor: ['build-frontend']
+
+  # Step 5: Deploy Backend to Cloud Run
+  - name: 'gcr.io/cloud-builders/gke-deploy'
+    id: 'deploy-backend'
+    args:
+      - 'run'
+      - '--filename=./backend'
+      - '--image=gcr.io/$PROJECT_ID/nutrax-backend:latest'
+      - '--location=us-central1'
+      - '--output=/workspace/backend'
+    env:
+      - 'CLOUDSDK_CONTAINER_CLUSTER=nutrax-backend'
+      - 'CLOUDSDK_COMPUTE_REGION=us-central1'
+
+  # Step 6: Deploy Frontend to Cloud Run
+  - name: 'gcr.io/cloud-builders/gke-deploy'
+    id: 'deploy-frontend'
+    args:
+      - 'run'
+      - '--filename=./frontend'
+      - '--image=gcr.io/$PROJECT_ID/nutrax-frontend:latest'
+      - '--location=us-central1'
+      - '--output=/workspace/frontend'
+    env:
+      - 'CLOUDSDK_CONTAINER_CLUSTER=nutrax-frontend'
+      - 'CLOUDSDK_COMPUTE_REGION=us-central1'
+
+# Images to push to container registry
+images:
+  - 'gcr.io/$PROJECT_ID/nutrax-backend:latest'
+  - 'gcr.io/$PROJECT_ID/nutrax-frontend:latest'
+
+# Build options
+options:
+  machineType: 'N1_HIGHCPU_8'
+
+# Timeout for the entire build
+timeout: '3600s'
+
+# Substitutions for variables
+substitutions:
+  _REGION: 'us-central1'
+  _SERVICE_NAME_BACKEND: 'nutrax-backend'
+  _SERVICE_NAME_FRONTEND: 'nutrax-frontend'

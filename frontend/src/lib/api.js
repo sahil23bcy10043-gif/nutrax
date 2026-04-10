@@ -1,14 +1,15 @@
 /**
  * API Client
- * Fetch wrapper with JWT token management and error handling
+ * Fetch wrapper with JWT token management, error handling, and retry logic
  */
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 
 /**
- * Generic fetch wrapper
+ * Generic fetch wrapper with retry logic
  */
-async function apiRequest(endpoint, options = {}) {
+async function apiRequest(endpoint, options = {}, retryCount = 0) {
+  const maxRetries = 2;
   const token = typeof window !== 'undefined' ? localStorage.getItem('nutrax_token') : null;
 
   const headers = {
@@ -17,24 +18,55 @@ async function apiRequest(endpoint, options = {}) {
     ...options.headers
   };
 
-  const response = await fetch(`${API_BASE}${endpoint}`, {
-    ...options,
-    headers
-  });
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000); // 30 second timeout
 
-  const data = await response.json().catch(() => ({}));
+    const response = await fetch(`${API_BASE}${endpoint}`, {
+      ...options,
+      headers,
+      signal: controller.signal
+    });
 
-  if (!response.ok) {
-    if (response.status === 401 && typeof window !== 'undefined') {
-      localStorage.removeItem('nutrax_token');
-      localStorage.removeItem('nutrax_user');
-      window.location.href = '/login';
+    clearTimeout(timeoutId);
+
+    const data = await response.json().catch(() => ({}));
+
+    // Handle 401 - Token expired or invalid
+    if (response.status === 401) {
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('nutrax_token');
+        localStorage.removeItem('nutrax_user');
+        window.location.href = '/login';
+      }
+      throw new Error('Session expired. Please login again.');
     }
-    throw new Error(data.error || `Request failed: ${response.status}`);
-  }
 
-  return data;
+    if (!response.ok) {
+      const error = new Error(data.error || `Request failed: ${response.status}`);
+      error.status = response.status;
+      error.details = data.details;
+      throw error;
+    }
+
+    return data;
+  } catch (error) {
+    // Retry on network errors (but not on 4xx/5xx responses)
+    if (retryCount < maxRetries && (!error.status || error.status >= 500)) {
+      console.warn(`Retrying request: ${endpoint} (attempt ${retryCount + 1}/${maxRetries})`);
+      await new Promise(resolve => setTimeout(resolve, 1000 * (retryCount + 1))); // Exponential backoff
+      return apiRequest(endpoint, options, retryCount + 1);
+    }
+
+    console.error(`API Error: ${endpoint}`, error.message);
+    throw error;
+  }
 }
+
+// ── Health Check ─────────────────────────────────────────
+export const health = {
+  check: () => apiRequest('/health')
+};
 
 // ── Auth ─────────────────────────────────────────────────
 export const auth = {

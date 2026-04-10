@@ -26,11 +26,17 @@ export function AuthProvider({ children }) {
       try {
         const parsed = JSON.parse(savedUser);
         setUser(parsed);
-        // Refresh user data from server
-        const data = await authApi.getMe();
-        if (data.user) {
-          setUser(data.user);
-          localStorage.setItem('nutrax_user', JSON.stringify(data.user));
+        // Refresh user data from server (non-blocking)
+        try {
+          const data = await authApi.getMe();
+          if (data.user) {
+            setUser(data.user);
+            localStorage.setItem('nutrax_user', JSON.stringify(data.user));
+          }
+        } catch (refreshErr) {
+          // Token might be expired or server unreachable, but user data exists
+          // Don't logout user immediately - let the app handle 401 errors when making actual API calls
+          console.warn('Could not refresh user data:', refreshErr.message);
         }
       } catch (err) {
         console.error('Auth check failed:', err);
